@@ -21,7 +21,7 @@ from anomalib.utils.visualization import ImageResult
 # --- Scikit-learn Imports ---
 from sklearn.metrics import auc, classification_report, confusion_matrix, roc_curve
 
-from lightning import seed_everything
+from lightning.pytorch import seed_everything
 
 # Suppress minor warnings for a cleaner output
 warnings.filterwarnings("ignore")
@@ -135,18 +135,22 @@ def run_experiment(args, directory: str, base_output_path: Path):
 
     # --- 9. Generate and Save All Plots and Reports ---
     logging.info("Generating and saving plots and reports...")
-    # Save detailed results dataframe
-    results_df.drop(columns=['anomaly_map']).to_csv(base_output_path / "detailed_results.csv", index=False)
+    
+    # Save the detailed results dataframe for local inspection
+    detailed_results_to_save = results_df.drop(columns=['anomaly_map'])
+    detailed_results_to_save.to_csv(base_output_path / "detailed_results.csv", index=False)
 
     # Classification Report
-    report = classification_report(
+    report_dict = classification_report(
         results_df['true_label'],
         results_df['pred_label'],
         target_names=["Normal", "Abnormal"],
         output_dict=True,
     )
-    pd.DataFrame(report).transpose().to_csv(base_output_path / "classification_report.csv")
-
+    # --- Capture the dataframe to be returned ---
+    report_df = pd.DataFrame(report_dict).transpose()
+    report_df.to_csv(base_output_path / "classification_report.csv")
+    
     # ROC Curve
     roc_auc = auc(fpr, tpr)
     plt.figure(figsize=(8, 8))
@@ -292,7 +296,7 @@ def run_experiment(args, directory: str, base_output_path: Path):
                 logging.warning(f"Could not generate plot for {Path(image_path).name}. Error: {e}")
 
     logging.info(f"Finished Experiment for Directory: {directory}")
-    return test_results[0] # Return the dictionary with AUROC, F1Score etc.
+    return test_results[0], report_df, detailed_results_to_save
 
 def main():
     parser = argparse.ArgumentParser(description="Anomalib Training and Evaluation Script")
@@ -307,7 +311,7 @@ def main():
     args = parser.parse_args()
 
     # Set the global random seed for reproducibility
-    seed_everything(args.seed)
+    seed_everything(args.seed, workers=True)
 
     # --- Setup main results directory and master CSV ---
     run_folder_name = f"{args.model_name}_{args.backbone}_{args.image_size}"
@@ -326,36 +330,58 @@ def main():
     )
 
     master_csv_path = main_output_dir / "master_results.csv"
-    csv_header = ["Directory", "Model", "Backbone", "ImageSize", "Image_F1Score", "Image_AUROC"]
-    with open(master_csv_path, 'w', newline='') as f:
-        writer = csv.writer(f)
-        writer.writerow(csv_header)
-    logging.info(f"Master results file created at: {master_csv_path}")
+    master_report_path = main_output_dir / "master_classification_report.csv"
+    master_detailed_path = main_output_dir / "master_detailed_results.csv"
 
-    # --- Read directories to process ---
+    # Initialize master summary file
+    master_csv_path.write_text("Directory,Model,Backbone,ImageSize,Image_F1Score,Image_AUROC\n")
+
+    # Initialize master classification report file
+    master_report_path.write_text("Directory,Class,precision,recall,f1-score,support\n")
+    
+    # Initialize master detailed results file
+    master_detailed_path.write_text("Directory,image_path,true_label,pred_score,pred_label,True Class,Predicted Class\n")
+
+    logging.info(f"Master files initialized in: {main_output_dir}")
+
     with open(args.dirs_file, 'r') as f:
         directories_to_process = [line.strip() for line in f if line.strip()]
 
-    # --- Loop through each directory and run the experiment ---
+    # --- UPDATE THE MAIN LOOP ---
     for directory in directories_to_process:
         dir_output_path = main_output_dir / directory
         try:
-            results = run_experiment(args, directory, dir_output_path)
-            # Log results to the master CSV
+            # Capture the new return values
+            summary_results, report_df, detailed_df = run_experiment(args, directory, dir_output_path)
+            
+            # --- 1. Append to master summary file (as before) ---
             with open(master_csv_path, 'a', newline='') as f:
                 writer = csv.writer(f)
                 row = [
-                    directory,
-                    args.model_name,
-                    args.backbone,
-                    args.image_size,
-                    f"{results.get('image_F1Score', 0):.4f}",
-                    f"{results.get('image_AUROC', 0):.4f}",
+                    directory, args.model_name, args.backbone, args.image_size,
+                    f"{summary_results.get('image_F1Score', 0):.4f}",
+                    f"{summary_results.get('image_AUROC', 0):.4f}",
                 ]
                 writer.writerow(row)
+
+            # --- 2. Append to master classification report ---
+            report_df.reset_index(inplace=True)
+            report_df.rename(columns={'index': 'Class'}, inplace=True)
+            report_df['Directory'] = directory
+
+            # --- FIX: Reorder columns to match the header ---
+            report_df = report_df[['Directory', 'Class', 'precision', 'recall', 'f1-score', 'support']]
+            report_df.to_csv(master_report_path, mode='a', header=False, index=False)
+
+            # --- 3. Append to master detailed results ---
+            detailed_df['Directory'] = directory
+
+            # --- FIX: Reorder columns to match the header ---
+            detailed_df = detailed_df[['Directory', 'image_path', 'true_label', 'pred_score', 'pred_label', 'True Class', 'Predicted Class']]
+            detailed_df.to_csv(master_detailed_path, mode='a', header=False, index=False)
+
         except Exception as e:
             logging.error(f"CRITICAL ERROR running experiment for {directory}. Error: {e}", exc_info=True)
-            # Log error to the master CSV
             with open(master_csv_path, 'a', newline='') as f:
                 writer = csv.writer(f)
                 row = [directory, args.model_name, args.backbone, args.image_size, "ERROR", "ERROR"]

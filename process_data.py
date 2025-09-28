@@ -351,7 +351,7 @@ def main():
     parser.add_argument('-o', '--output-dir', required=True, help="Base directory where output will be saved.")
     sort_group = parser.add_argument_group('Sorting Mode Options')
     sort_group.add_argument('-m', '--map-file', help="Path to JSON file mapping CSVs to image folders (required for sorting).")
-    sort_group.add_argument('--split-ratio', type=float, default=0.3, help="Fraction of 'good' images for the test set (default: 0.3).")
+    sort_group.add_argument('--split-ratio', type=float, default=0.0, help="Fraction of 'good' images for the test set (default: 0.0).")
     combine_group = parser.add_argument_group('Combine Mode Options')
     combine_group.add_argument('--normalize', action='store_true', help="Enable color normalization during the combine step.")
     combine_group.add_argument('--norm-reference', help="Path to an image for color normalization reference.")
